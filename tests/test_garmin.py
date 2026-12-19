@@ -199,10 +199,20 @@ class TestUploadFit:
 class TestGenerateDescription:
     def test_basic_description(self, sample_workout: dict) -> None:
         desc = generate_description(sample_workout, calories=200, avg_hr=95)
-        assert "🏋️ Push" in desc
+        assert desc.startswith("Push")
         assert "200 kcal" in desc
         assert "avg 95 bpm" in desc
-        assert "hevy2garmin" in desc
+        assert "hevy2garmin" not in desc
+
+    def test_actual_weight_rep_pairs(self) -> None:
+        workout = {"title": "Push", "exercises": [{"title": "HOIST Seated Dip", "sets": [
+            {"type": "normal", "weight_kg": 80, "reps": 12},
+            {"type": "normal", "weight_kg": 90, "reps": 8},
+            {"type": "normal", "weight_kg": 90, "reps": 7},
+        ]}]}
+        desc = generate_description(workout)
+        assert "HOIST Seated Dip: 3 sets · 80.0kg × 12; 90.0kg × 8/7" in desc
+        assert "90.0kg × 12" not in desc
 
     def test_includes_exercises(self, sample_workout: dict) -> None:
         desc = generate_description(sample_workout)
