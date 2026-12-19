@@ -517,65 +517,65 @@ def unschedule_workout(client: Garmin, scheduled_id: int | str) -> None:
 
 
 def generate_description(workout: dict, calories: int | None = None, avg_hr: int | None = None) -> str:
-    """Generate a text description for a gym workout."""
-    lines: list[str] = []
+    """Compact workout summary with actual set weights and repetitions."""
     title = workout.get("title", "Workout")
-    duration_s = 0
-
+    header = [title]
     start = workout.get("start_time") or workout.get("startTime", "")
     end = workout.get("end_time") or workout.get("endTime", "")
     if start and end:
-        from datetime import datetime
         try:
-            fmt = "%Y-%m-%dT%H:%M:%S%z" if "T" in start else "%Y-%m-%d %H:%M:%S"
-            t0 = parse_iso(start)
-            t1 = parse_iso(end)
-            duration_s = int((t1 - t0).total_seconds())
-        except Exception:
+            duration_s = int((parse_iso(end) - parse_iso(start)).total_seconds())
+            if duration_s > 0:
+                header.append(f"{duration_s // 60} min")
+        except (TypeError, ValueError):
             pass
-
-    lines.append(f"🏋️ {title}")
-    if duration_s > 0:
-        m = duration_s // 60
-        lines.append(f"⏱️ {m} min")
     if calories:
-        lines.append(f"🔥 {calories} kcal")
+        header.append(f"{calories} kcal")
     if avg_hr:
-        lines.append(f"❤️ avg {avg_hr} bpm")
-
-    exercises = workout.get("exercises", [])
-    if exercises:
-        lines.append("")
-        for ex in exercises:
-            name = ex.get("title") or ex.get("name", "Unknown")
-            all_sets = ex.get("sets", [])
-            normal = [s for s in all_sets if s.get("type") == "normal"]
-            warmup = [s for s in all_sets if s.get("type") == "warmup"]
-            if normal:
-                n_label = "set" if len(normal) == 1 else "sets"
-                # Check if this is a cardio exercise (has distance or duration, no weight/reps)
-                has_distance = any(s.get("distance_meters") for s in normal)
-                has_duration = any(s.get("duration_seconds") for s in normal)
-                has_weight = any(s.get("weight_kg") or s.get("weight") for s in normal)
-                if has_distance or (has_duration and not has_weight):
-                    # Cardio: show distance and/or duration
-                    total_dist = sum(s.get("distance_meters", 0) or 0 for s in normal)
-                    total_dur = sum(s.get("duration_seconds", 0) or 0 for s in normal)
-                    parts = [f"{len(normal)} {n_label}"]
-                    if total_dist > 0:
-                        parts.append(f"{total_dist / 1000:.1f}km")
-                    if total_dur > 0:
-                        parts.append(f"{int(total_dur // 60)}min")
-                    lines.append(f"• {name}: {' · '.join(parts)}")
+        header.append(f"avg {avg_hr} bpm")
+    lines = [" · ".join(header)]
+    for ex in workout.get("exercises", []):
+        name = ex.get("title") or ex.get("name", "Unknown")
+        all_sets = ex.get("sets", [])
+        working = [s for s in all_sets if s.get("type") != "warmup"]
+        warmup = [s for s in all_sets if s.get("type") == "warmup"]
+        if not working:
+            if warmup:
+                label = "set" if len(warmup) == 1 else "sets"
+                lines.append(f"{name}: {len(warmup)} warmup {label}")
+            continue
+        label = "set" if len(working) == 1 else "sets"
+        parts = [f"{len(working)} {label}"]
+        has_reps = any(s.get("reps") is not None for s in working)
+        has_weight = any(s.get("weight_kg") or s.get("weight") for s in working)
+        has_distance = any(s.get("distance_meters") for s in working)
+        has_duration = any(s.get("duration_seconds") for s in working)
+        if not has_reps and not has_weight and (has_distance or has_duration):
+            dist = sum(s.get("distance_meters") or 0 for s in working)
+            duration = sum(s.get("duration_seconds") or 0 for s in working)
+            if dist:
+                parts.append(f"{dist / 1000:.1f}km")
+            if duration:
+                minutes, seconds = divmod(int(duration), 60)
+                parts.append(f"{minutes}min" + (f"{seconds}s" if seconds else ""))
+        else:
+            groups = []
+            for s in working:
+                w = s.get("weight_kg")
+                if w is None:
+                    w = s.get("weight")
+                reps = s.get("reps")
+                duration = s.get("duration_seconds")
+                value = str(reps) if reps is not None else (f"{duration}s" if duration is not None else "—")
+                kind = s.get("type") or "normal"
+                suffix = {"failure": " (F)", "dropset": " (D)"}.get(kind, "")
+                if groups and groups[-1][0] == w and groups[-1][1] == kind:
+                    groups[-1][2].append(value)
                 else:
-                    weights = [s.get("weight_kg") or s.get("weight", 0) for s in normal]
-                    reps = [s.get("reps", 0) for s in normal]
-                    top_weight = max(weights) if weights else 0
-                    top_reps = max(reps) if reps else 0
-                    lines.append(f"• {name}: {len(normal)} {n_label} · {top_weight:.1f}kg × {top_reps}")
-            elif warmup:
-                s_label = "set" if len(warmup) == 1 else "sets"
-                lines.append(f"• {name}: {len(warmup)} warmup {s_label}")
-
-    lines.append("\n— synced by hevy2garmin")
+                    groups.append((w, kind, [value], suffix))
+            parts.append("; ".join(
+                (f"{w:.1f}kg × " if w is not None else "") + "/".join(values) + suffix
+                for w, _, values, suffix in groups
+            ))
+        lines.append(f"{name}: {' · '.join(parts)}")
     return "\n".join(lines)
