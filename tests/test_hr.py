@@ -191,7 +191,7 @@ class TestFetchActivityHR:
         field = Field(name="product", field_id=0, base_type=BaseType.STRING)
         # "Garmin" <0x9f> NUL "Fenix" NUL — the 0x9f is the invalid start byte.
         buf = b"Garmin" + bytes([0x9F, 0]) + b"Fenix" + bytes([0])
-        field.read_strings_from_bytes(buf)  # must not raise
+        field.read_strings_from_bytes(b"prefix" + buf + b"suffix", offset=6, size=len(buf))  # must not raise
         assert any("Fenix" in v for v in field.encoded_values)
 
     def test_falls_back_to_daily_hr_when_original_download_fails(self):
