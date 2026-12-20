@@ -1,0 +1,33 @@
+name: Sync Workouts
+on:
+  schedule:
+    - cron: '15,45 * * * *'
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: sync
+  cancel-in-progress: false
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Authenticated sync check
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          SYNC_URL: ${{ secrets.SYNC_URL }}
+        run: |
+          if [ -z "$CRON_SECRET" ] || [ -z "$SYNC_URL" ]; then
+            echo "Required scheduler configuration missing."
+            exit 1
+          fi
+          response="$RUNNER_TEMP/sync-response.json"
+          if ! curl --silent --fail --proto '=https' --connect-timeout 15 --max-time 240 --header "Authorization: Bearer $CRON_SECRET" --output "$response" "$SYNC_URL"; then
+            echo "Sync request failed; check private connector history."
+            exit 1
+          fi
+          if ! jq -e '(.busy == true) or ((has("error") | not) and ((.failed // 0) == 0) and (has("skipped_error") | not))' "$response" >/dev/null 2>&1; then
+            echo "Sync returned an error; check private connector history."
+            exit 1
+          fi
+          echo "Authenticated sync check completed."
