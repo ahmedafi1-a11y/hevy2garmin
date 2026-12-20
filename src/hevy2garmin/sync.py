@@ -27,6 +27,7 @@ from hevy2garmin.garmin import (
     rename_activity,
     schedule_workout,
     set_description,
+    sync_workout_images,
     unschedule_workout,
     upload_fit,
 )
@@ -154,6 +155,7 @@ def finalize_pending(store, client, pending: dict) -> SyncOneResult:
                 step = "commit"
                 store.update_pending(wid, next_step=step, last_error=None)
         _complete(store, wid, payload, activity_id)
+        sync_workout_images(client, activity_id, payload.get("workout") or {}, store)
         return SyncOneResult(status="synced", activity_id=activity_id, sync_method=payload.get("sync_method", "upload"), merge_fallback=payload.get("merge_fallback", False), calories=payload.get("calories"), avg_hr=payload.get("avg_hr"))
     except Exception as exc:
         store.update_pending(wid, phase="finalizing", next_step=step, last_error=str(exc)[:1000])
@@ -376,6 +378,7 @@ def sync_one_workout(
                 hevy_updated_at=workout.get("updated_at"),
                 sync_method="merge",
             )
+            sync_workout_images(garmin_client, merge_result.activity_id, workout, merge_store)
             logger.info("  ⚡ Enhanced → Garmin activity %s", merge_result.activity_id)
             return SyncOneResult(
                 status="synced",
@@ -456,6 +459,7 @@ def sync_one_workout(
                     hevy_updated_at=workout.get("updated_at"),
                     sync_method="merge",
                 )
+                sync_workout_images(garmin_client, fallback.activity_id, workout, merge_store)
                 logger.info(
                     "  ⚡ Merged sets into watch activity %s (HR preserved in place)",
                     fallback.activity_id,
@@ -609,6 +613,7 @@ def sync_one_workout(
             hevy_updated_at=workout.get("updated_at"),
             sync_method=sync_method,
         )
+        sync_workout_images(garmin_client, activity_id, workout, merge_store)
         no_hr = bool(hr_fusion_on and uploaded and not hr_samples)
         if no_hr:
             logger.warning(
