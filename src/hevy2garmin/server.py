@@ -717,6 +717,43 @@ async def logout_all():
 
 # ── Pages ────────────────────────────────────────────────────────────────────
 
+def _cached_current_workout_counts(store, total: int) -> dict | None:
+    """Count current Hevy IDs, never subtract historical synchronization rows.
+
+    A partial or inconsistent page cache is unknown, not zero pending. The
+    scheduled scanner refreshes the cache without adding a dashboard API call.
+    """
+    if not isinstance(total, int) or total < 0:
+        return None
+    ids = []
+    pages = (total + 9) // 10
+    for page in range(1, pages + 1):
+        cached = store.get_app_config(f"hevy_workouts_page_{page}")
+        if not isinstance(cached, dict) or cached.get("page_count") != pages:
+            return None
+        workouts = cached.get("workouts")
+        expected = min(10, total - 10 * (page - 1))
+        if not isinstance(workouts, list) or len(workouts) != expected:
+            return None
+        for workout in workouts:
+            if not isinstance(workout, dict) or not isinstance(workout.get("id"), str) or not workout["id"]:
+                return None
+            ids.append(workout["id"])
+    if len(ids) != total or len(set(ids)) != total:
+        return None
+    states = store.get_workout_states(ids) if ids else {}
+    counts = {"uploaded": 0, "manual": 0, "skipped": 0, "terminal": 0, "pending": 0}
+    for wid in ids:
+        state = states.get(wid) or {}
+        if state.get("kind") == "terminal":
+            counts["terminal"] += 1
+            status = state.get("status") or "success"
+            counts[{"manual": "manual", "skipped": "skipped"}.get(status, "uploaded")] += 1
+        else:
+            counts["pending"] += 1
+    return counts
+
+
 @app.get("/", response_class=HTMLResponse)
 async def dashboard(request: Request):
     config = load_config()
@@ -744,6 +781,7 @@ async def dashboard(request: Request):
         pass
 
     hevy_total = 0
+    pending_count = None
     matched_count = synced_count  # Use DB count (fast) instead of Garmin API (slow)
     try:
         # Try cached count from DB first (instant), fall back to Hevy API
@@ -756,6 +794,12 @@ async def dashboard(request: Request):
             hevy = HevyClient(api_key=config.get("hevy_api_key"))
             hevy_total = hevy.get_workout_count()
             _db.set_app_config("hevy_total", {"count": hevy_total})
+        current = _cached_current_workout_counts(_db, hevy_total)
+        if current is not None:
+            terminal_counts = current
+            synced_count = matched_count = current["uploaded"]
+            terminal_count = current["terminal"]
+            pending_count = current["pending"]
     except Exception:
         pass
     mapping_count = 0
@@ -799,6 +843,7 @@ async def dashboard(request: Request):
         manual_count=terminal_counts["manual"],
         skipped_count=terminal_counts["skipped"],
         hevy_total=hevy_total,
+        pending_count=pending_count,
         recent=recent,
         auto_sync=_get_autosync_status(),
         sync_log=db.get_sync_log(10),
