@@ -46,8 +46,8 @@ def _patch_fit_tool_lenient_strings() -> None:
     if getattr(Field.read_strings_from_bytes, "_h2g_lenient", False):
         return
 
-    def read_strings_from_bytes(self, bytes_buffer: bytes) -> None:
-        string_container = bytes_buffer.decode("utf-8", errors="replace")
+    def read_strings_from_bytes(self, bytes_buffer: bytes, offset: int = 0, size: int | None = None) -> None:
+        string_container = bytes(bytes_buffer[offset:offset + size if size is not None else None]).decode("utf-8", errors="replace")
         strings = [s for s in string_container.split(chr(0))[:-1] if s]
         self.encoded_values = list(strings)
 
