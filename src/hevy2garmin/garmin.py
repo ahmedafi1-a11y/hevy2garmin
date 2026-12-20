@@ -300,6 +300,69 @@ def upload_image(client: Garmin, activity_id: int, image_bytes: bytes, filename:
     logger.info("  Image uploaded (%dKB)", len(image_bytes) // 1024)
 
 
+def sync_workout_images(client: Garmin, activity_id: int, workout: dict, store) -> None:
+    """Best-effort photo transfer, strictly after the core workout is committed.
+
+    Opt-in; only Hevy's observed media CDN is allowed. Never send API credentials
+    to the CDN, follow redirects, retry an uncertain POST, or fail the workout.
+    """
+    import hashlib
+    import os
+    from urllib.parse import urlsplit
+
+    import requests
+
+    if os.environ.get("HEVY_SYNC_WORKOUT_IMAGES") != "1" or not activity_id:
+        return
+    try:
+        media = workout.get("media") or []
+        if not isinstance(media, list):
+            return
+        deadline = time.monotonic() + 15
+        for item in media[:3]:
+            if time.monotonic() >= deadline:
+                break
+            if not isinstance(item, dict) or item.get("type") != "image":
+                continue
+            try:
+                url = item.get("url")
+                if not isinstance(url, str):
+                    continue
+                parsed = urlsplit(url)
+                if (parsed.scheme != "https" or parsed.netloc != "d2l9nsnmtah87f.cloudfront.net"
+                        or parsed.username or parsed.password):
+                    continue
+                limit = 8 * 1024 * 1024
+                with requests.get(url, stream=True, timeout=(3, 5), allow_redirects=False) as response:
+                    if response.status_code != 200:
+                        continue
+                    data = bytearray()
+                    for chunk in response.iter_content(chunk_size=65536):
+                        data.extend(chunk)
+                        if len(data) > limit or time.monotonic() >= deadline:
+                            break
+                if not data or len(data) > limit or time.monotonic() >= deadline:
+                    continue
+                if data.startswith(b"\xff\xd8\xff"):
+                    extension = "jpg"
+                elif data.startswith(b"\x89PNG\r\n\x1a\n"):
+                    extension = "png"
+                else:
+                    continue
+                digest = hashlib.sha256(data).hexdigest()
+                key = f"hevy_photo_{activity_id}_{digest}"
+                if store.get_app_config(key):
+                    continue
+                # Record the attempt before POST: a timeout may still have uploaded.
+                store.set_app_config(key, {"attempted": True})
+                upload_image(client, activity_id, bytes(data), f"hevy-workout.{extension}")
+                store.set_app_config(key, {"attempted": True, "uploaded": True})
+            except Exception:
+                logger.warning("Hevy photo transfer failed; workout data is already synced")
+    except Exception:
+        logger.warning("Hevy photo transfer skipped; workout data is already synced")
+
+
 def find_matching_garmin_activity(
     client: Garmin,
     hevy_workout: dict,
@@ -577,5 +640,9 @@ def generate_description(workout: dict, calories: int | None = None, avg_hr: int
                 (f"{w:.1f}kg × " if w is not None else "") + "/".join(values) + suffix
                 for w, _, values, suffix in groups
             ))
+        rpe = [s.get("rpe") for s in working]
+        valid_rpe = [f"{v:g}" if isinstance(v, (int, float)) and not isinstance(v, bool) and 6 <= v <= 10 else "—" for v in rpe]
+        if any(v != "—" for v in valid_rpe):
+            parts.append("RPE " + "/".join(valid_rpe))
         lines.append(f"{name}: {' · '.join(parts)}")
     return "\n".join(lines)
